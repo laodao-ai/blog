@@ -19,7 +19,10 @@ jobs:
         run: bash scripts/check-summary.sh
 
   deploy-com:
-    name: Build and deploy · laodao-ai.com
+    name: Build and deploy · laodao-ai.com (Cloudflare Pages)
+    permissions:
+      contents: read
+      deployments: write
     needs: check-summary
     # 仅在 push 到 main 时部署；PR 只跑 check-summary
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -45,47 +48,20 @@ jobs:
       - name: Build Pagefind index
         run: npx -y pagefind@latest --site public
 
-      - name: Configure SSH
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.KNOWN_HOSTS }}
-        run: |
-          mkdir -p ~/.ssh
-          echo "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          echo "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 644 ~/.ssh/known_hosts
-
-      - name: Deploy via rsync
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-        run: |
-          rsync -avz --delete \
-            -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
-            ./public/ deploy@$VPS_HOST:
+      - name: Deploy to Cloudflare Pages
+        # Direct Upload 到 Pages 项目 laodao-ai-blog；--branch=main 是生产分支，部署即上线。
+        # 需 GitHub Secrets: CLOUDFLARE_API_TOKEN（Account · Cloudflare Pages · Edit）、CLOUDFLARE_ACCOUNT_ID。
+        # Pages 每次部署后自动让旧缓存失效，不再需要清 CF 缓存。
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy public --project-name=laodao-ai-blog --branch=main
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Health check
         run: |
-          curl -f --retry 3 --retry-delay 2 https://laodao-ai.com
-
-      - name: Purge Cloudflare cache
-        # rsync + health check 通过后清掉 CF edge 缓存，避免 max-age=14400 期间用户看到旧版。
-        # 需 GitHub Secrets: CF_API_TOKEN (Zone:Cache Purge), CF_ZONE_ID_COM (laodao-ai.com Zone ID)
-        # 任一 secret 缺失则跳过此步（不影响主部署）。仅使用 secrets.* 上下文，不消费用户输入，无注入风险。
-        if: ${{ env.CF_API_TOKEN != '' && env.CF_ZONE_ID != '' }}
-        env:
-          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID_COM }}
-        run: |
-          response=$(curl -sS -X POST \
-            "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/purge_cache" \
-            -H "Authorization: Bearer $CF_API_TOKEN" \
-            -H "Content-Type: application/json" \
-            --data '{"purge_everything":true}')
-          echo "$response"
-          echo "$response" | grep -q '"success":true' \
-            || { echo "::error::Cloudflare purge failed"; exit 1; }
-          echo "✓ Cloudflare cache purged for laodao-ai.com"
+          curl -f --retry 5 --retry-delay 5 https://laodao-ai.com
 
   deploy-cn:
     name: Build and deploy · laodao-ai.cn
